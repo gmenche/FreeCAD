@@ -2061,11 +2061,11 @@ void CDxfRead::ResolveEntityAttributes()
     // The purpose of this algorithm is to calculate a conventional 3d orientation based only on a Z
     // direction, while avoiding taking the cross product of two vectors that are nearly parallel,
     // which would be subject to a lot of numerical inaccuracy. In this case, "close to" the Z axis
-    // means the X and Y components of EntityNormalVector are less than 1/64, a value chosen because
-    // it is exactly representable in all binary floating-point systems.
+    // means the absolute values of the X and Y components of EntityNormalVector are less than 1/64,
+    // a value chosen because it is exactly representable in all binary floating-point systems.
     Base::Vector3d xDirection;
-    if (EntityNormalVector.x < ArbitraryAxisAlgorithmThreshold
-        && EntityNormalVector.y < ArbitraryAxisAlgorithmThreshold) {
+    if (std::abs(EntityNormalVector.x) < ArbitraryAxisAlgorithmThreshold
+        && std::abs(EntityNormalVector.y) < ArbitraryAxisAlgorithmThreshold) {
         // The Z axis is close to the UCS Z axis, the X direction is UCSY × OCSZ
         static const Base::Vector3d UCSYAxis(0, 1, 0);
         xDirection = UCSYAxis % EntityNormalVector;

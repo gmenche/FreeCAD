@@ -337,6 +337,15 @@ TopoDS_Wire ImpExpDxfRead::BuildWireFromPolyline(std::list<VertexInfo>& vertices
     return wireBuilder.Wire();
 }
 
+// Transforms a shape built in the current entity's OCS into world coordinates.
+TopoDS_Shape ImpExpDxfRead::ToWorld(const TopoDS_Shape& shape) const
+{
+    if (OCSOrientationTransform.isUnity()) {
+        return shape;  // The OCS is the world coordinate system
+    }
+    return BRepBuilderAPI_Transform(shape, Part::TopoShape::convert(OCSOrientationTransform)).Shape();
+}
+
 Part::Feature* ImpExpDxfRead::createFlattenedPolylineFeature(const TopoDS_Wire& wire, const char* name)
 {
     auto* p = document->addObject<Part::Feature>(document->getUniqueObjectName(name).c_str());
@@ -1445,6 +1454,13 @@ void ImpExpDxfRead::OnReadPolyline(std::list<VertexInfo>& vertices, int flags)
     TopoDS_Wire wire = BuildWireFromPolyline(vertices, flags);
     if (wire.IsNull()) {
         return;
+    }
+
+    constexpr int Polyline3D = 8;
+    constexpr int PolygonMesh = 16;
+    constexpr int PolyfaceMesh = 64;
+    if ((flags & (Polyline3D | PolygonMesh | PolyfaceMesh)) == 0) {
+        wire = TopoDS::Wire(ToWorld(wire));
     }
 
     if (m_importMode == ImportMode::EditableDraft) {

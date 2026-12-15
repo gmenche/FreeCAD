@@ -196,6 +196,7 @@ protected:
     CDxfRead::Layer* MakeLayer(const std::string& name, ColorIndex_t color, std::string&& lineType) override;
 
     TopoDS_Wire BuildWireFromPolyline(std::list<VertexInfo>& vertices, int flags);
+    TopoDS_Shape ToWorld(const TopoDS_Shape& shape) const;
     void CreateFlattenedPolyline(const TopoDS_Wire& wire, const char* name);
     void CreateParametricPolyline(const TopoDS_Wire& wire, const char* name);
 
