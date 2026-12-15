@@ -31,12 +31,14 @@
 #include <BRepBuilderAPI_GTransform.hxx>
 #include <BRep_Tool.hxx>
 #include <BRep_Builder.hxx>
+#include <GC_MakeArcOfCircle.hxx>
 #include <GCPnts_UniformAbscissa.hxx>
 #include <GeomAPI_Interpolate.hxx>
 #include <GeomAPI_PointsToBSpline.hxx>
 #include <Geom_Circle.hxx>
 #include <Geom_Ellipse.hxx>
 #include <Geom_Line.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <TColgp_Array1OfPnt.hxx>
 #include <TColStd_Array1OfInteger.hxx>
@@ -55,12 +57,17 @@
 #include <gp_Circ.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Elips.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <Precision.hxx>
 #include <gp_Vec.hxx>
 
+#include <algorithm>
+#include <cmath>
 #include <fstream>
+#include <iterator>
+#include <vector>
 #include <App/Annotation.h>
 #include <App/Application.h>
 #include <App/Document.h>
@@ -75,6 +82,7 @@
 #include <Base/PlacementPy.h>
 #include <Mod/Part/App/PartFeature.h>
 #include <Mod/Part/App/FeatureCompound.h>
+#include <Mod/Part/App/FeatureOffset.h>
 #include <Mod/Part/App/PrimitiveFeature.h>
 #include <Mod/Part/App/FeaturePartCircle.h>
 #include <App/Link.h>
@@ -345,6 +353,28 @@ Part::Feature* ImpExpDxfRead::createFlattenedPolylineFeature(const TopoDS_Wire& 
         IncrementCreatedObjectCount();
     }
     return p;
+}
+
+// Creates a polyline with a width as a Part::Offset2D of a hidden path object. The band stays
+// editable: changing the path or the offset distance updates it.
+Part::Offset2D* ImpExpDxfRead::createWidePolylineFeature(const GeometryBuilder& builder, const char* name)
+{
+    auto* path = document->addObject<Part::Feature>(
+        document->getUniqueObjectName("PolylinePath").c_str()
+    );
+    path->Shape.setValue(builder.path);
+    path->Visibility.setValue(false);
+    IncrementCreatedObjectCount();
+
+    auto* band = document->addObject<Part::Offset2D>(document->getUniqueObjectName(name).c_str());
+    band->Source.setValue(path);
+    band->Value.setValue(builder.width / 2.0);
+    band->Mode.setValue("Pipe");
+    band->Join.setValue("Arc");
+    band->Fill.setValue(true);
+    // The band is already computed, so the object has its shape before the next recompute.
+    band->Shape.setValue(builder.shape);
+    return band;
 }
 
 Part::Compound* ImpExpDxfRead::createParametricPolylineCompound(const TopoDS_Wire& wire, const char* name)
@@ -767,6 +797,10 @@ void ImpExpDxfRead::ComposeParametricBlock(const std::string& blockName, std::se
                     newObject
                         = createParametricPolylineCompound(TopoDS::Wire(builder.shape), "Polyline");
                     // No styling needed here, as the block's instance will control appearance.
+                    break;
+                }
+                case GeometryBuilder::PrimitiveType::PolylineWithWidth: {
+                    newObject = createWidePolylineFeature(builder, "Polyline");
                     break;
                 }
                 case GeometryBuilder::PrimitiveType::None:  // Default/fallback if not handled
@@ -1462,6 +1496,131 @@ void ImpExpDxfRead::OnReadPolyline(std::list<VertexInfo>& vertices, int flags)
     }
 }
 
+namespace
+{
+// Returns the band of the given width around a straight path through the points: a rectangle along
+// the path with a half circle at each end, in a plane parallel to the XY plane. Returns a null
+// shape if the points do not lie on one such line.
+TopoDS_Shape makeStraightBand(const std::vector<gp_Pnt>& points, double width)
+{
+    if (points.size() < 2) {
+        return {};
+    }
+    // The outermost points of the path: the point farthest from the first point, and the point
+    // farthest from that one.
+    auto farthestFrom = [&points](const gp_Pnt& from) {
+        return *std::ranges::max_element(points, {}, [&from](const gp_Pnt& point) {
+            return from.SquareDistance(point);
+        });
+    };
+    const gp_Pnt start = farthestFrom(points.front());
+    const gp_Pnt end = farthestFrom(start);
+    if (start.Distance(end) < Precision::Confusion()) {
+        return {};
+    }
+    const gp_Dir along(gp_Vec(start, end));
+    if (std::abs(along.Z()) > Precision::Angular()) {
+        return {};
+    }
+    const gp_Lin line(start, along);
+    for (const auto& point : points) {
+        if (line.Distance(point) > Precision::Confusion()) {
+            return {};
+        }
+    }
+
+    const gp_Vec ahead = gp_Vec(along) * (width / 2.0);
+    const gp_Vec side = gp_Vec(gp_Dir(0, 0, 1)).Crossed(ahead);
+    const gp_Pnt startLeft = start.Translated(side);
+    const gp_Pnt startRight = start.Translated(-side);
+    const gp_Pnt endLeft = end.Translated(side);
+    const gp_Pnt endRight = end.Translated(-side);
+    GC_MakeArcOfCircle endArc(endLeft, end.Translated(ahead), endRight);
+    GC_MakeArcOfCircle startArc(startRight, start.Translated(-ahead), startLeft);
+
+    BRepBuilderAPI_MakeWire outline;
+    outline.Add(BRepBuilderAPI_MakeEdge(startLeft, endLeft).Edge());
+    outline.Add(BRepBuilderAPI_MakeEdge(endArc.Value()).Edge());
+    outline.Add(BRepBuilderAPI_MakeEdge(endRight, startRight).Edge());
+    outline.Add(BRepBuilderAPI_MakeEdge(startArc.Value()).Edge());
+    return BRepBuilderAPI_MakeFace(outline.Wire(), Standard_True).Face();
+}
+}  // namespace
+
+void ImpExpDxfRead::OnReadWidePolyline(std::list<VertexInfo>& vertices, int flags, double width)
+{
+    if (shouldSkipEntity()) {
+        return;
+    }
+
+    if (vertices.size() < 2 && (flags & 1) == 0) {
+        return;  // Not enough vertices for an open polyline
+    }
+
+    TopoDS_Wire wire = BuildWireFromPolyline(vertices, flags);
+    if (wire.IsNull()) {
+        return;
+    }
+
+    // A path is straight if it has no arcs and all its vertices lie on one line. The bulge of the
+    // last vertex only matters for a closed polyline.
+    std::vector<gp_Pnt> points;
+    bool hasArcs = false;
+    for (auto it = vertices.begin(); it != vertices.end(); ++it) {
+        points.push_back(makePoint(it->location));
+        if (it->bulge != 0.0 && (std::next(it) != vertices.end() || (flags & 1) != 0)) {
+            hasArcs = true;
+        }
+    }
+
+    // The width becomes a filled band around the path: half the width on each side, with round
+    // ends and corners. This is what Part Offset2D makes in Pipe mode with Arc joins.
+    // Part Offset2D finds the plane of the path from its geometry, which fails for a straight
+    // path, so the band of a straight path is built directly. It lies in the XY plane of the
+    // path's coordinate system.
+    TopoDS_Shape band;
+    bool straight = false;
+    try {
+        if (!hasArcs) {
+            band = makeStraightBand(points, width);
+            straight = !band.IsNull();
+        }
+        if (!straight) {
+            band = Part::TopoShape(wire)
+                       .makeElementOffset2D(
+                           width / 2.0,
+                           Part::JoinType::arc,
+                           Part::FillType::fill,
+                           Part::OpenResult::noOpenResult
+                       )
+                       .getShape();
+        }
+    }
+    catch (const Standard_Failure&) {
+        band.Nullify();
+    }
+    catch (const Base::Exception&) {
+        band.Nullify();
+    }
+    if (band.IsNull()) {
+        ImportError("Could not build the width of a polyline, importing its path only\n");
+        OnReadPolyline(vertices, flags);
+        return;
+    }
+
+    // Part Offset2D cannot recompute the band of a straight path, so it stays a plain face.
+    if (m_importMode == ImportMode::EditablePrimitives && !straight) {
+        GeometryBuilder builder(band);
+        builder.type = GeometryBuilder::PrimitiveType::PolylineWithWidth;
+        builder.path = wire;
+        builder.width = width;
+        Collector->AddGeometry(builder);
+    }
+    else {
+        Collector->AddObject(band, "Polyline");
+    }
+}
+
 void ImpExpDxfRead::DrawingEntityCollector::AddGeometry(const GeometryBuilder& builder)
 {
     App::DocumentObject* newDocObj = nullptr;
@@ -1504,6 +1663,10 @@ void ImpExpDxfRead::DrawingEntityCollector::AddGeometry(const GeometryBuilder& b
         case GeometryBuilder::PrimitiveType::PolylineParametric: {
             Reader.CreateParametricPolyline(TopoDS::Wire(builder.shape), "Polyline");
             newDocObj = nullptr;  // Object handled by helper
+            break;
+        }
+        case GeometryBuilder::PrimitiveType::PolylineWithWidth: {
+            newDocObj = Reader.createWidePolylineFeature(builder, "Polyline");
             break;
         }
         case GeometryBuilder::PrimitiveType::None:  // Fallback for generic shapes (e.g., 3DFACE)

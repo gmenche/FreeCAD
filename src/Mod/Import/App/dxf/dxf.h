@@ -993,6 +993,12 @@ public:
     {}
     virtual void OnReadPolyline(std::list<VertexInfo>& /*vertices*/, int /*flags*/)
     {}
+    // Called instead of OnReadPolyline for an LWPOLYLINE with a constant width (group 43). width is
+    // in mm, scaled like the coordinates. By default the width is ignored.
+    virtual void OnReadWidePolyline(std::list<VertexInfo>& vertices, int flags, double /*width*/)
+    {
+        OnReadPolyline(vertices, flags);
+    }
 
     // These give the derived class access to common object properties
     bool LineTypeIsHidden() const

@@ -30,6 +30,7 @@
 #include <Mod/Part/App/TopoShape.h>
 #include <Mod/Part/App/PartFeature.h>
 #include <Mod/Part/App/FeatureCompound.h>
+#include <Mod/Part/App/FeatureOffset.h>
 
 #include "dxf.h"
 
@@ -119,6 +120,7 @@ public:
         double rotation
     ) override;
     void OnReadPolyline(std::list<VertexInfo>& /*vertices*/, int flags) override;
+    void OnReadWidePolyline(std::list<VertexInfo>& vertices, int flags, double width) override;
 
     std::string Deformat(const char* text);  // Removes DXF formatting from texts
 
@@ -148,14 +150,18 @@ private:
             Arc,
             Ellipse,
             Spline,
-            PolylineFlattened,  // Polyline imported as a simple Part::Feature with a TopoDS_Wire
-            PolylineParametric  // Polyline imported as a Part::Compound of Part primitives
+            PolylineFlattened,   // Polyline imported as a simple Part::Feature with a TopoDS_Wire
+            PolylineParametric,  // Polyline imported as a Part::Compound of Part primitives
+            PolylineWithWidth    // Polyline with a width imported as a Part::Offset2D of its path
         };
 
         // The raw geometric shape.
         TopoDS_Shape shape;
         // The intended parametric type for the shape.
         PrimitiveType type = PrimitiveType::None;
+        // For PolylineWithWidth: the path the band is built around, and the width of the band.
+        TopoDS_Shape path;
+        double width = 0.0;
     };
 
     ImportMode m_importMode = ImportMode::IndividualShapes;
@@ -180,6 +186,7 @@ private:
     void ComposeFlattenedBlock(const std::string& blockName, std::set<std::string>& composed);
     Part::Compound* createParametricPolylineCompound(const TopoDS_Wire& wire, const char* name);
     Part::Feature* createFlattenedPolylineFeature(const TopoDS_Wire& wire, const char* name);
+    Part::Offset2D* createWidePolylineFeature(const GeometryBuilder& builder, const char* name);
 
 protected:
     PyObject* getDraftModule()

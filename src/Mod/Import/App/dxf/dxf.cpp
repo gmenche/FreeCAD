@@ -2259,6 +2259,7 @@ bool CDxfRead::ReadLwPolyLine()
     VertexInfo currentVertex;
     list<VertexInfo> vertices;
     int flags = 0;
+    double width = 0.0;  // Group 43: constant width, 0 when the polyline has none
 
     bool have_x = false;
     bool have_y = false;
@@ -2275,6 +2276,7 @@ bool CDxfRead::ReadLwPolyLine()
     Setup3DVectorAttribute(ePrimaryPoint, currentVertex.location);
     SetupValueAttribute(eFloat3, currentVertex.bulge);
     SetupValueAttribute(eInteger1, flags);
+    SetupScaledDoubleAttribute(eFloat4, width);
     while (get_next_record() && m_record_type != eObjectType) {
         if ((m_record_type == ePrimaryPoint + eXOffset && have_x)
             || (m_record_type == ePrimaryPoint + eYOffset && have_y)) {
@@ -2303,7 +2305,12 @@ bool CDxfRead::ReadLwPolyLine()
     // repeat_last_record() must be called before OnReadPolyline() so that exceptions
     // thrown by the callback (e.g. OCC) don't prevent the stream from being repositioned.
     repeat_last_record();
-    OnReadPolyline(vertices, flags);
+    if (width > 0.0) {
+        OnReadWidePolyline(vertices, flags, width);
+    }
+    else {
+        OnReadPolyline(vertices, flags);
+    }
     return true;
 }
 
