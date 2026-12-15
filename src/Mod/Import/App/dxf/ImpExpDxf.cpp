@@ -1029,7 +1029,7 @@ void ImpExpDxfRead::OnReadArc(
         return;
     }
 
-    TopoDS_Edge edge = BRepBuilderAPI_MakeEdge(circle, p0, p1).Edge();
+    TopoDS_Edge edge = TopoDS::Edge(ToWorld(BRepBuilderAPI_MakeEdge(circle, p0, p1).Edge()));
     GeometryBuilder builder(edge);  // Instantiate builder once
 
     switch (m_importMode) {
@@ -1064,7 +1064,7 @@ void ImpExpDxfRead::OnReadCircle(const Base::Vector3d& start, const Base::Vector
         return;
     }
 
-    TopoDS_Edge edge = BRepBuilderAPI_MakeEdge(circle).Edge();
+    TopoDS_Edge edge = TopoDS::Edge(ToWorld(BRepBuilderAPI_MakeEdge(circle).Edge()));
     GeometryBuilder builder(edge);  // Instantiate builder once
 
     switch (m_importMode) {
